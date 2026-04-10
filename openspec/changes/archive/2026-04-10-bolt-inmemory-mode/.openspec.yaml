@@ -1,0 +1,16 @@
+name: bolt-inmemory-mode
+description: 为 bbolt 添加纯内存模式，数据不落盘
+status: in_progress
+created: 2026-04-09
+artifacts:
+  - id: proposal
+    type: proposal
+    status: done
+  - id: design
+    type: design
+    status: done
+  - id: tasks
+    type: tasks
+    status: done
+applyRequires:
+  - tasks

@@ -154,6 +154,9 @@ type DB struct {
 	// Read only mode.
 	// When true, Update() and Begin(true) return ErrDatabaseReadOnly immediately.
 	readOnly bool
+
+	// inMemory indicates whether this DB is running in in-memory mode.
+	inMemory bool
 }
 
 // Path returns the path to currently open database file.
@@ -192,6 +195,17 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 	db.FreelistType = options.FreelistType
 	db.Mlock = options.Mlock
 	db.MaxSize = options.MaxSize
+
+	// Set the in-memory flag.
+	db.inMemory = options.InMemory
+
+	if db.inMemory {
+		// In-memory mode: skip all file operations.
+		if err = db.openInMemory(options); err != nil {
+			return nil, err
+		}
+		return db, nil
+	}
 
 	// Set default values for later DB operations.
 	db.MaxBatchSize = common.DefaultMaxBatchSize
@@ -694,6 +708,15 @@ func (db *DB) close() error {
 
 	db.opened = false
 
+	// In-memory mode: skip file operations.
+	if db.inMemory {
+		db.freelist = nil
+		db.ops.writeAt = nil
+		db.invalidate()
+		db.path = ""
+		return nil
+	}
+
 	db.freelist = nil
 
 	// Clear ops.
@@ -1125,18 +1148,19 @@ func (db *DB) meta() *common.Meta {
 	// We have to return the meta with the highest txid which doesn't fail
 	// validation. Otherwise, we can cause errors when in fact the database is
 	// in a consistent state. metaA is the one with the higher txid.
-	metaA := db.meta0
-	metaB := db.meta1
-	if db.meta1.Txid() > db.meta0.Txid() {
-		metaA = db.meta1
-		metaB = db.meta0
+	//
+	// For in-memory databases, we always read meta pages directly from db.data
+	// because grow() may reallocate db.data, invalidating cached pointers.
+	meta0 := db.page(0).Meta()
+	meta1 := db.page(1).Meta()
+	if meta1.Txid() > meta0.Txid() {
+		// Use higher meta page if valid. Otherwise, fallback to previous, if valid.
+		if err := meta1.Validate(); err == nil {
+			return meta1
+		}
 	}
-
-	// Use higher meta page if valid. Otherwise, fallback to previous, if valid.
-	if err := metaA.Validate(); err == nil {
-		return metaA
-	} else if err := metaB.Validate(); err == nil {
-		return metaB
+	if err := meta0.Validate(); err == nil {
+		return meta0
 	}
 
 	// This should never be reached, because both meta1 and meta0 were validated
@@ -1166,11 +1190,18 @@ func (db *DB) allocate(txid common.Txid, count int) (*common.Page, error) {
 	p.SetId(db.rwtx.meta.Pgid())
 	var minsz = int((p.Id()+common.Pgid(count))+1) * db.pageSize
 	if minsz >= db.datasz {
-		if err := db.mmap(minsz); err != nil {
-			if err == berrors.ErrMaxSizeReached {
-				return nil, err
-			} else {
-				return nil, fmt.Errorf("mmap allocate error: %s", err)
+		if db.inMemory {
+			// In-memory mode: grow the slice instead of remapping a file.
+			if err := db.grow(minsz); err != nil {
+				return nil, fmt.Errorf("in-memory grow error: %w", err)
+			}
+		} else {
+			if err := db.mmap(minsz); err != nil {
+				if err == berrors.ErrMaxSizeReached {
+					return nil, err
+				} else {
+					return nil, fmt.Errorf("mmap allocate error: %s", err)
+				}
 			}
 		}
 	}
@@ -1184,6 +1215,17 @@ func (db *DB) allocate(txid common.Txid, count int) (*common.Page, error) {
 
 // grow grows the size of the database to the given sz.
 func (db *DB) grow(sz int) error {
+	// In-memory mode: expand the slice directly.
+	if db.inMemory {
+		if sz > db.datasz {
+			newData := make([]byte, sz)
+			copy(newData, db.data[:db.datasz])
+			db.data = (*[common.MaxMapSize]byte)(unsafe.Pointer(&newData[0]))
+			db.datasz = sz
+		}
+		return nil
+	}
+
 	// Ignore if the new size is less than available file size.
 	lg := db.Logger()
 	fileSize, err := db.fileSize()
@@ -1234,8 +1276,87 @@ func (db *DB) grow(sz int) error {
 	return nil
 }
 
+// openInMemory initializes the database for in-memory (no file) operation.
+func (db *DB) openInMemory(options *Options) error {
+	if db.pageSize = options.PageSize; db.pageSize == 0 {
+		db.pageSize = common.DefaultPageSize
+	}
+
+	// Allocate initial data buffer. We allocate 4 pages:
+	// page 0: meta0, page 1: meta1, page 2: freelist, page 3: root leaf
+	buf := make([]byte, db.pageSize*4)
+	for i := 0; i < 2; i++ {
+		p := db.pageInBuffer(buf, common.Pgid(i))
+		p.SetId(common.Pgid(i))
+		p.SetFlags(common.MetaPageFlag)
+
+		m := p.Meta()
+		m.SetMagic(common.Magic)
+		m.SetVersion(common.Version)
+		m.SetPageSize(uint32(db.pageSize))
+		m.SetFreelist(2)
+		m.SetRootBucket(common.NewInBucket(3, 0))
+		m.SetPgid(4)
+		m.SetTxid(common.Txid(i))
+		m.SetChecksum(m.Sum64())
+	}
+
+	// Write an empty freelist at page 2.
+	p := db.pageInBuffer(buf, common.Pgid(2))
+	p.SetId(2)
+	p.SetFlags(common.FreelistPageFlag)
+	p.SetCount(0)
+
+	// Write an empty leaf page at page 3 (root bucket).
+	p = db.pageInBuffer(buf, common.Pgid(3))
+	p.SetId(3)
+	p.SetFlags(common.LeafPageFlag)
+	p.SetCount(0)
+
+	// Allocate the data slice from the buffer.
+	db.data = (*[common.MaxMapSize]byte)(unsafe.Pointer(&buf[0]))
+	db.datasz = len(buf)
+
+	// Set the write function to use in-memory write.
+	db.ops.writeAt = db.writeAtInMemory
+
+	// Initialize the freelist for in-memory mode.
+	db.freelist = newFreelist(db.FreelistType)
+
+	// Initialize page pool.
+	db.pagePool = sync.Pool{
+		New: func() interface{} {
+			return make([]byte, db.pageSize)
+		},
+	}
+
+	// Set meta0 and meta1.
+	db.meta0 = db.page(0).Meta()
+	db.meta1 = db.page(1).Meta()
+
+	return nil
+}
+
 func (db *DB) IsReadOnly() bool {
 	return db.readOnly
+}
+
+// writeAtInMemory writes b to the in-memory data slice at offset off.
+// This is used in place of file.WriteAt when InMemory mode is enabled.
+func (db *DB) writeAtInMemory(b []byte, off int64) (n int, err error) {
+	required := int(off) + len(b)
+	if required > db.datasz {
+		// Grow in pageSize increments
+		newSize := ((required / db.pageSize) + 1) * db.pageSize
+		newData := make([]byte, newSize)
+		copy(newData, db.data[:db.datasz])
+		// Re-establish the db.data pointer from the new slice, matching
+		// the pattern used by mmap() in bolt_unix.go et al.
+		db.data = (*[common.MaxMapSize]byte)(unsafe.Pointer(&newData[0]))
+		db.datasz = newSize
+	}
+	copy(db.data[off:], b)
+	return len(b), nil
 }
 
 func (db *DB) freepages() []common.Pgid {
@@ -1357,6 +1478,13 @@ type Options struct {
 	// return empty structure in this case. This can be beneficial for
 	// performance under high-concurrency read-only transactions.
 	NoStatistics bool
+
+	// InMemory enables pure in-memory mode. When true:
+	// - No file is created or opened
+	// - Data is stored in a Go byte slice instead of mmap
+	// - No fdatasync/fsync operations occur
+	// - No file locking (flock) is performed
+	InMemory bool
 }
 
 func (o *Options) String() string {
@@ -1364,8 +1492,8 @@ func (o *Options) String() string {
 		return "{}"
 	}
 
-	return fmt.Sprintf("{Timeout: %s, NoGrowSync: %t, NoFreelistSync: %t, PreLoadFreelist: %t, FreelistType: %s, ReadOnly: %t, MmapFlags: %x, InitialMmapSize: %d, PageSize: %d, MaxSize: %d, NoSync: %t, OpenFile: %p, Mlock: %t, Logger: %p, NoStatistics: %t}",
-		o.Timeout, o.NoGrowSync, o.NoFreelistSync, o.PreLoadFreelist, o.FreelistType, o.ReadOnly, o.MmapFlags, o.InitialMmapSize, o.PageSize, o.MaxSize, o.NoSync, o.OpenFile, o.Mlock, o.Logger, o.NoStatistics)
+	return fmt.Sprintf("{Timeout: %s, NoGrowSync: %t, NoFreelistSync: %t, PreLoadFreelist: %t, FreelistType: %s, ReadOnly: %t, MmapFlags: %x, InitialMmapSize: %d, PageSize: %d, MaxSize: %d, NoSync: %t, OpenFile: %p, Mlock: %t, Logger: %p, NoStatistics: %t, InMemory: %t}",
+		o.Timeout, o.NoGrowSync, o.NoFreelistSync, o.PreLoadFreelist, o.FreelistType, o.ReadOnly, o.MmapFlags, o.InitialMmapSize, o.PageSize, o.MaxSize, o.NoSync, o.OpenFile, o.Mlock, o.Logger, o.NoStatistics, o.InMemory)
 
 }
 

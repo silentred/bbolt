@@ -2036,6 +2036,297 @@ func validateBatchBench(b *testing.B, db *btesting.DB) {
 	}
 }
 
+// In-memory mode tests
+
+func TestDB_Open_InMemory(t *testing.T) {
+	db, err := bolt.Open("", 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Basic read/write
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("key"), []byte("value"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("test"))
+		v := b.Get([]byte("key"))
+		if string(v) != "value" {
+			return fmt.Errorf("expected 'value', got %q", string(v))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDB_InMemory_NoFileCreated(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "should-not-exist.db")
+
+	db, err := bolt.Open(path, 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("expected no file at %s, got %v", path, err)
+	}
+}
+
+func TestDB_InMemory_PutGet(t *testing.T) {
+	db, err := bolt.Open("", 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("key"), []byte("value"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("test"))
+		v := b.Get([]byte("key"))
+		if string(v) != "value" {
+			return fmt.Errorf("expected 'value', got %q", string(v))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDB_InMemory_Batch(t *testing.T) {
+	db, err := bolt.Open("", 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	err = db.Batch(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("key"), []byte("value"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("test"))
+		v := b.Get([]byte("key"))
+		if string(v) != "value" {
+			return fmt.Errorf("expected 'value', got %q", string(v))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDB_InMemory_Cursor(t *testing.T) {
+	db, err := bolt.Open("", 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		keys := []string{"a", "b", "c", "d", "e"}
+		for _, k := range keys {
+			if err := b.Put([]byte(k), []byte("val_"+k)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("test"))
+		c := b.Cursor()
+
+		var count int
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			count++
+			if !strings.HasPrefix(string(v), "val_") {
+				t.Errorf("unexpected value %q for key %q", v, k)
+			}
+		}
+		if count != 5 {
+			t.Errorf("expected 5 keys, got %d", count)
+		}
+
+		// Test Last
+		k, v := c.Last()
+		if string(k) != "e" {
+			t.Errorf("expected last key 'e', got %q", k)
+		}
+		if string(v) != "val_e" {
+			t.Errorf("expected last value 'val_e', got %q", v)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDB_InMemory_NestedBucket(t *testing.T) {
+	db, err := bolt.Open("", 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("parent"))
+		if err != nil {
+			return err
+		}
+		nb, err := b.CreateBucket([]byte("child"))
+		if err != nil {
+			return err
+		}
+		return nb.Put([]byte("key"), []byte("value"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("parent"))
+		nb := b.Bucket([]byte("child"))
+		if nb == nil {
+			return fmt.Errorf("child bucket not found")
+		}
+		v := nb.Get([]byte("key"))
+		if string(v) != "value" {
+			return fmt.Errorf("expected 'value', got %q", string(v))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDB_InMemory_DeleteBucket(t *testing.T) {
+	db, err := bolt.Open("", 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("key"), []byte("value"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.Update(func(tx *bolt.Tx) error {
+		return tx.DeleteBucket([]byte("test"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("test"))
+		if b != nil {
+			return fmt.Errorf("expected nil bucket after delete")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDB_InMemory_LargeData(t *testing.T) {
+	db, err := bolt.Open("", 0600, &bolt.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Write enough data to trigger multiple page allocations
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		// Write 1000 keys, each with 1KB value
+		for i := 0; i < 1000; i++ {
+			key := fmt.Sprintf("key%05d", i)
+			value := make([]byte, 1024)
+			for j := range value {
+				value[j] = byte(i % 256)
+			}
+			if err := b.Put([]byte(key), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("test"))
+		c := b.Cursor()
+		var count int
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			count++
+			if len(v) != 1024 {
+				t.Errorf("value for key %s has wrong length: %d", k, len(v))
+			}
+		}
+		if count != 1000 {
+			t.Errorf("expected 1000 keys, got %d", count)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // tempfile returns a temporary file path.
 func tempfile() string {
 	f, err := os.CreateTemp("", "bolt-")
