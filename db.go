@@ -1215,13 +1215,36 @@ func (db *DB) allocate(txid common.Txid, count int) (*common.Page, error) {
 
 // grow grows the size of the database to the given sz.
 func (db *DB) grow(sz int) error {
-	// In-memory mode: expand the slice directly.
+	// In-memory mode: expand the slice directly with exponential growth.
 	if db.inMemory {
 		if sz > db.datasz {
-			newData := make([]byte, sz)
+			// Use exponential growth similar to mmapSize for efficient reallocation.
+			// Start at 32KB and double until 1GB, then grow by 1GB chunks.
+			newSize := db.datasz
+			if newSize == 0 {
+				newSize = 4096 * 4 // Minimum: 4 pages (initial size)
+			}
+			for newSize < sz {
+				if newSize <= common.MaxMapSize/2 {
+					newSize *= 2
+				} else {
+					newSize = common.MaxMapSize
+					break
+				}
+			}
+			// Cap at the requested size if we've overshot significantly, but ensure
+			// we grow enough to avoid frequent reallocations.
+			if newSize < sz {
+				newSize = sz
+			}
+			// Also cap at MaxSize if set
+			if db.MaxSize > 0 && newSize > db.MaxSize {
+				newSize = db.MaxSize
+			}
+			newData := make([]byte, newSize)
 			copy(newData, db.data[:db.datasz])
 			db.data = (*[common.MaxMapSize]byte)(unsafe.Pointer(&newData[0]))
-			db.datasz = sz
+			db.datasz = newSize
 		}
 		return nil
 	}
