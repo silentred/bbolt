@@ -1,0 +1,19 @@
+bucket_test.go
+  s_f9611edb2064b5::t_59121871bc5bc3 722,725,730,735,739-749,751-752
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "47e3cff071a7285e0e727ef53f52b6ea7fa9a280",
+  "prompts": {},
+  "sessions": {
+    "s_f9611edb2064b5": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "135aa19a-383b-4cec-8dfc-97065049a641",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "shenmu.wy <shenmu.wy@antfin.com>"
+    }
+  }
+}
