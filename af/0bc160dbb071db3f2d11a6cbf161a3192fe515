@@ -1,0 +1,16 @@
+bucket.go
+  h_c0d7905c95f933 233-234,236,238,244-248
+bucket_test.go
+  h_c0d7905c95f933 718,721,726,731,735-745,747-748
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "af0bc160dbb071db3f2d11a6cbf161a3192fe515",
+  "prompts": {},
+  "humans": {
+    "h_c0d7905c95f933": {
+      "author": "shenmu.wy <shenmu.wy@antfin.com>"
+    }
+  }
+}
