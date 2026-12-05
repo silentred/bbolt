@@ -1,0 +1,26 @@
+OWNERS
+  h_c0d7905c95f933 8
+  s_ce0267a9a605f1::t_cbb2ca0bfffe60 1-7,9
+  s_ce0267a9a605f1::t_6d6460fa066254 10-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "28579a02e8464b89f61b768d2c7f6cc146e5d2c7",
+  "prompts": {},
+  "humans": {
+    "h_c0d7905c95f933": {
+      "author": "shenmu.wy <shenmu.wy@antfin.com>"
+    }
+  },
+  "sessions": {
+    "s_ce0267a9a605f1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23fb5-d87d-7a61-805d-e174bc587559",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "shenmu.wy <shenmu.wy@antfin.com>"
+    }
+  }
+}
