@@ -1,0 +1,14 @@
+OWNERS
+  h_c0d7905c95f933 8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "840d9bcbd550f5a3579f1a4d5dac29da4ef3d502",
+  "prompts": {},
+  "humans": {
+    "h_c0d7905c95f933": {
+      "author": "shenmu.wy <shenmu.wy@antfin.com>"
+    }
+  }
+}
